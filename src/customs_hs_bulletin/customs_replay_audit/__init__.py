@@ -2,12 +2,22 @@
 
 from customs_hs_bulletin.customs_replay_audit.contracts import (
     AuditReceipt,
+    DeclarationBasis,
+    IntegrityReport,
+    ReceiptRecheckReport,
     ReplayVerification,
 )
-from customs_hs_bulletin.customs_replay_audit.service import CustomsReplayAuditService
+from customs_hs_bulletin.customs_replay_audit.service import (
+    CustomsReplayAuditService,
+    ReceiptIntegrityError,
+)
 
 __all__ = [
     "AuditReceipt",
     "CustomsReplayAuditService",
+    "DeclarationBasis",
+    "IntegrityReport",
+    "ReceiptIntegrityError",
+    "ReceiptRecheckReport",
     "ReplayVerification",
 ]

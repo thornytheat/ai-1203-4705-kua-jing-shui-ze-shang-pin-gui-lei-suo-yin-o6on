@@ -48,6 +48,8 @@ class StoredTariffRuling:
     interval_mode: str
     priority: int
     status: str
+    revision_version: int = 0
+    content_sha256: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +65,46 @@ class StoredTariffRuling:
             "interval_mode": self.interval_mode,
             "priority": self.priority,
             "status": self.status,
+            "revision_version": self.revision_version,
+            "content_sha256": self.content_sha256,
+        }
+
+
+@dataclass(frozen=True)
+class RulingRevision:
+    """同号裁定的历史修订版本（只增不改，供旧回执复核复现）。"""
+
+    ruling_id: str
+    revision_version: int
+    batch_id: str
+    hs_code: str
+    chapter: str
+    goods_name: str
+    spec_notes: str
+    mfn_rate: float
+    effective_from: str
+    effective_to: str
+    interval_mode: str
+    priority: int
+    content_sha256: str
+    recorded_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ruling_id": self.ruling_id,
+            "revision_version": self.revision_version,
+            "batch_id": self.batch_id,
+            "hs_code": self.hs_code,
+            "chapter": self.chapter,
+            "goods_name": self.goods_name,
+            "spec_notes": self.spec_notes,
+            "mfn_rate": self.mfn_rate,
+            "effective_from": self.effective_from,
+            "effective_to": self.effective_to,
+            "interval_mode": self.interval_mode,
+            "priority": self.priority,
+            "content_sha256": self.content_sha256,
+            "recorded_at": self.recorded_at,
         }
 
 

@@ -8,9 +8,14 @@ from typing import Iterable
 from customs_hs_bulletin.hs_revision_vault.contracts import (
     BatchCommitResult,
     OverlapAlert,
+    RulingRevision,
     StoredTariffRuling,
 )
-from customs_hs_bulletin.tariff_db import TariffSqliteGateway, utc_now_iso
+from customs_hs_bulletin.tariff_db import (
+    TariffSqliteGateway,
+    compute_content_sha256,
+    utc_now_iso,
+)
 from customs_hs_bulletin.tariff_entry_ingest.contracts import TariffEntryRecord
 
 
@@ -77,7 +82,68 @@ class HsRevisionVaultService:
             interval_mode=str(row["interval_mode"]),
             priority=int(row["priority"]),
             status=str(row["status"]),
+            revision_version=int(row.get("revision_version") or 0),
+            content_sha256=str(row.get("content_sha256") or ""),
         )
+
+    def _row_to_revision(self, row: dict) -> RulingRevision:
+        return RulingRevision(
+            ruling_id=str(row["ruling_id"]),
+            revision_version=int(row["revision_version"]),
+            batch_id=str(row["batch_id"]),
+            hs_code=str(row["hs_code"]),
+            chapter=str(row["chapter"]),
+            goods_name=str(row["goods_name"]),
+            spec_notes=str(row["spec_notes"]),
+            mfn_rate=float(row["mfn_rate"]),
+            effective_from=str(row["effective_from"]),
+            effective_to=str(row["effective_to"]),
+            interval_mode=str(row["interval_mode"]),
+            priority=int(row["priority"]),
+            content_sha256=str(row["content_sha256"]),
+            recorded_at=str(row["recorded_at"]),
+        )
+
+    @staticmethod
+    def _ruling_content_digest(row_digest_source: dict) -> str:
+        fields = (
+            "hs_code",
+            "chapter",
+            "goods_name",
+            "spec_notes",
+            "mfn_rate",
+            "effective_from",
+            "effective_to",
+            "interval_mode",
+            "priority",
+        )
+        return compute_content_sha256({key: row_digest_source[key] for key in fields })
+
+    def latest_revision_version(self, ruling_id: str) -> int:
+        """返回某裁定编号当前最新修订版本号（不存在时返回 -1）。"""
+        row = self.gateway.fetch_one(
+            "SELECT MAX(revision_version) AS v FROM ruling_revisions WHERE ruling_id = ?",
+            (ruling_id,),
+        )
+        if not row or row["v"] is None:
+            return -1
+        return int(row["v"])
+
+    def list_ruling_revisions(self, ruling_id: str) -> list[RulingRevision]:
+        """列出某裁定编号全部历史修订版本，按版本号升序（旧版原样保留）。"""
+        rows = self.gateway.fetch_all(
+            "SELECT * FROM ruling_revisions WHERE ruling_id = ? ORDER BY revision_version ASC",
+            (ruling_id,),
+        )
+        return [self._row_to_revision(row) for row in rows]
+
+    def get_ruling_revision(self, ruling_id: str, revision_version: int) -> RulingRevision | None:
+        """按版本号精确读取某号裁定的历史修订快照。"""
+        row = self.gateway.fetch_one(
+            "SELECT * FROM ruling_revisions WHERE ruling_id = ? AND revision_version = ?",
+            (ruling_id, revision_version),
+        )
+        return self._row_to_revision(row) if row is not None else None
 
     def detect_overlaps(
         self,
@@ -194,12 +260,51 @@ class HsRevisionVaultService:
                 else:
                     item_status = "overlap_flagged" if item.ruling_id in overlap_ruling_ids else "active"
 
+                content_sha = self._ruling_content_digest(
+                    item.to_dict()  # type: ignore[arg-type]
+                )
+                prior = conn.execute(
+                    "SELECT revision_version, content_sha256 FROM tariff_rulings WHERE ruling_id = ?",
+                    (item.ruling_id,),
+                ).fetchone()
+                if prior is not None and str(prior[1] or "") == content_sha:
+                    # 内容未变：沿用既有修订版本，不制造冗余历史版本
+                    item_version = int(prior[0] or 0)
+                else:
+                    item_version = int(prior[0] or 0) + 1 if prior is not None else 0
+                    conn.execute(
+                        """
+                        INSERT INTO ruling_revisions
+                        (ruling_id, revision_version, batch_id, hs_code, chapter, goods_name,
+                         spec_notes, mfn_rate, effective_from, effective_to, interval_mode,
+                         priority, content_sha256, recorded_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            item.ruling_id,
+                            item_version,
+                            batch_id,
+                            item.hs_code,
+                            item.chapter,
+                            item.goods_name,
+                            item.spec_notes,
+                            item.mfn_rate,
+                            item.effective_from,
+                            item.effective_to,
+                            item.interval_mode,
+                            item.priority,
+                            content_sha,
+                            now_ts,
+                        ),
+                    )
+
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO tariff_rulings
                     (ruling_id, batch_id, hs_code, chapter, goods_name, spec_notes, mfn_rate,
-                     effective_from, effective_to, interval_mode, priority, status, raw_payload, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     effective_from, effective_to, interval_mode, priority, status, raw_payload,
+                     created_at, revision_version, content_sha256)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item.ruling_id,
@@ -216,6 +321,8 @@ class HsRevisionVaultService:
                         item_status,
                         json.dumps(item.to_dict(), ensure_ascii=False),
                         now_ts,
+                        item_version,
+                        content_sha,
                     ),
                 )
 

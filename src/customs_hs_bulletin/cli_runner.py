@@ -133,6 +133,21 @@ def cmd_dirty_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_recheck(args: argparse.Namespace) -> int:
+    pipeline = _make_pipeline(args)
+    try:
+        res = pipeline.recheck_receipt(
+            receipt_id=args.receipt_id,
+            chapter_hint=args.chapter,
+            top_k=args.top_k,
+        )
+    except ValueError as exc:
+        _emit_json({"error": "RECHECK_FAILED", "detail": str(exc)})
+        return 1
+    _emit_json(res)
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     pipeline = _make_pipeline(args)
     _emit_json(pipeline.system_status())
@@ -203,6 +218,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_status = subparsers.add_parser("status", help="回读 SQLite 持久化世代与撤单审计状态")
     p_status.set_defaults(func=cmd_status)
+
+    p_recheck = subparsers.add_parser("recheck", help="按审计回执编号复核旧申报的归类依据")
+    p_recheck.add_argument("--receipt-id", required=True, help="待复核审计回执编号")
+    p_recheck.add_argument("--chapter", default=None, help="可选章目提示（两位数字）")
+    p_recheck.add_argument("--top-k", type=int, default=None, help="重放返回候选条数")
+    p_recheck.set_defaults(func=cmd_recheck)
 
     p_serve = subparsers.add_parser("serve", help="启动纯标准库 ThreadingHTTPServer HTTP 网关")
     p_serve.add_argument("--host", default="0.0.0.0", help="监听地址")

@@ -81,7 +81,13 @@ class CustomsBulletinPipeline:
             self.search_engine,
             max_duty_jump_pct=float(self.policy_config.get("max_duty_jump_pct", 5.0)),
         )
-        self.audit_service = CustomsReplayAuditService(self.gateway, self.snapshot_dir)
+        self.audit_service = CustomsReplayAuditService(
+            self.gateway,
+            self.snapshot_dir,
+            engine=self.search_engine,
+            vault=self.vault_service,
+            publisher=self.publisher,
+        )
 
     def ingest_rows(
         self,
@@ -224,6 +230,25 @@ class CustomsBulletinPipeline:
                 "snapshot_path": receipt.snapshot_path,
             }
         return result
+
+    def recheck_receipt(
+        self,
+        receipt_id: str,
+        chapter_hint: str | None = None,
+        top_k: int | None = None,
+        weights_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """按回执编号复核旧申报：核对税号/税率/落盘摘要，固定原世代重放并判定申报依据。"""
+        merged_weights = dict(self.weights_config)
+        if weights_override:
+            merged_weights.update(weights_override)
+        report = self.audit_service.recheck_receipt(
+            receipt_id=receipt_id,
+            config=merged_weights,
+            chapter_hint=chapter_hint,
+            top_k=top_k,
+        )
+        return report.to_dict()
 
     def system_status(self) -> dict[str, Any]:
         """回读当前持久化状态：WAL 模式、世代历史、撤单记录、审计回执数。"""

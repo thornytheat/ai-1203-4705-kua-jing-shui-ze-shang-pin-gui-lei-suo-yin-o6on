@@ -10,6 +10,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from customs_hs_bulletin.bulletin_pipeline import CustomsBulletinPipeline
+from customs_hs_bulletin.customs_replay_audit.service import ReceiptIntegrityError
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ ROUTE_TABLE: tuple[RouteSpec, ...] = (
     RouteSpec("POST", "/api/v1/rulings/revoke", "作废裁定撤单并执行世代单调递增回滚", "handle_revoke"),
     RouteSpec("POST", "/api/v1/classify", "多路税则归类检索并生成绑定世代审计回执", "handle_classify"),
     RouteSpec("GET", "/api/v1/audit", "列出最近落盘的税则归类审计回执", "handle_audit_list"),
+    RouteSpec("POST", "/api/v1/audit/recheck", "按回执编号复核旧申报并判定申报依据有效性", "handle_audit_recheck"),
 )
 
 
@@ -165,6 +167,21 @@ class BulletinRequestDispatcher:
             "count": len(receipts),
             "receipts": [r.to_dict() for r in receipts],
         }
+
+    def handle_audit_recheck(self, body: dict[str, Any], params: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        receipt_id = str(body.get("receipt_id") or "").strip()
+        if not receipt_id:
+            raise ValueError("receipt_id is required")
+        try:
+            report = self.pipeline.recheck_receipt(
+                receipt_id=receipt_id,
+                chapter_hint=body.get("chapter_hint"),
+                top_k=int(body["top_k"]) if body.get("top_k") is not None else None,
+                weights_override=body.get("weights_override") if isinstance(body.get("weights_override"), dict) else None,
+            )
+        except ReceiptIntegrityError as exc:
+            return int(HTTPStatus.CONFLICT), {"error": "RECEIPT_TAMPERED", "detail": str(exc)}
+        return int(HTTPStatus.OK), report
 
 
 def build_http_server(

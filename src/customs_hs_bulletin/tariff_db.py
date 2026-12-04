@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -40,12 +41,59 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         priority INTEGER NOT NULL,
         status TEXT NOT NULL,
         raw_payload TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        revision_version INTEGER NOT NULL DEFAULT 0,
+        content_sha256 TEXT NOT NULL DEFAULT ''
     )
     """,
     """
     CREATE INDEX IF NOT EXISTS idx_tariff_rulings_hs
     ON tariff_rulings(hs_code, status)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS ruling_revisions (
+        revision_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        ruling_id TEXT NOT NULL,
+        revision_version INTEGER NOT NULL,
+        batch_id TEXT NOT NULL,
+        hs_code TEXT NOT NULL,
+        chapter TEXT NOT NULL,
+        goods_name TEXT NOT NULL,
+        spec_notes TEXT NOT NULL,
+        mfn_rate REAL NOT NULL,
+        effective_from TEXT NOT NULL,
+        effective_to TEXT NOT NULL,
+        interval_mode TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        content_sha256 TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        UNIQUE (ruling_id, revision_version)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_ruling_revisions_ruling
+    ON ruling_revisions(ruling_id, revision_version DESC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS index_generation_rulings (
+        generation_id INTEGER NOT NULL,
+        ruling_id TEXT NOT NULL,
+        revision_version INTEGER NOT NULL DEFAULT 0,
+        content_sha256 TEXT NOT NULL DEFAULT '',
+        hs_code TEXT NOT NULL,
+        chapter TEXT NOT NULL,
+        goods_name TEXT NOT NULL,
+        spec_notes TEXT NOT NULL,
+        mfn_rate REAL NOT NULL,
+        effective_from TEXT NOT NULL,
+        effective_to TEXT NOT NULL,
+        interval_mode TEXT NOT NULL,
+        PRIMARY KEY (generation_id, ruling_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_generation_rulings_generation
+    ON index_generation_rulings(generation_id, ruling_id)
     """,
     """
     CREATE TABLE IF NOT EXISTS index_generations (
@@ -84,13 +132,29 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         revocation_version INTEGER NOT NULL,
         config_fingerprint TEXT NOT NULL,
         top_hs_code TEXT,
+        top_mfn_rate REAL,
         status_code TEXT NOT NULL,
         payload_json TEXT NOT NULL,
         snapshot_path TEXT NOT NULL,
+        snapshot_sha256 TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
     )
     """,
 )
+
+# 旧库升级所需的增量列（SQLite 仅支持 ADD COLUMN，不支持修改既有列）。
+_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("tariff_rulings", "revision_version", "INTEGER NOT NULL DEFAULT 0"),
+    ("tariff_rulings", "content_sha256", "TEXT NOT NULL DEFAULT ''"),
+    ("audit_receipts", "top_mfn_rate", "REAL"),
+    ("audit_receipts", "snapshot_sha256", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def compute_content_sha256(payload: dict[str, Any]) -> str:
+    """对税则裁定/回执内容计算确定性 SHA-256 摘要（排序键、无多余空白）。"""
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def utc_now_iso() -> str:
@@ -145,9 +209,19 @@ class TariffSqliteGateway:
             try:
                 for ddl in SCHEMA_STATEMENTS:
                     conn.execute(ddl)
+                self._apply_migrations(conn)
                 conn.commit()
             finally:
                 conn.close()
+
+    def _apply_migrations(self, conn: sqlite3.Connection) -> None:
+        """为既有旧库补齐新增列，保证升级后读写列均存在。"""
+        for table, column, ddl in _MIGRATION_COLUMNS:
+            existing = {
+                str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

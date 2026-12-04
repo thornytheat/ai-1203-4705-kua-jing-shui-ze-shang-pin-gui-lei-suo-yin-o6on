@@ -81,12 +81,14 @@ class RulingRevocationManager:
             f"rollback ticket={request.ticket_id} target_gen={target_meta.generation_id} "
             f"reason={request.reason}"
         )
+        pinned = self.publisher.list_pinned_rulings(target_meta.generation_id)
         new_snapshot = self.publisher.publish_generation(
             as_of_date=current_active.as_of_date,
             config=config,
             role="active",
             note=note,
             explicit_ruling_ids=restored_ids,
+            explicit_rulings=pinned if pinned else None,
             revoked_ids=sorted(revoked_set),
             parent_generation=current_active.generation_id,
         )

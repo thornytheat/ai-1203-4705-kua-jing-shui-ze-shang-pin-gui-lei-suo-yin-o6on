@@ -16,6 +16,9 @@ PYTHONPATH=src python3 -m customs_hs_bulletin init-demo
 # 正常归类检索与审计回执生成
 PYTHONPATH=src python3 -m customs_hs_bulletin classify --query "冰鲜大西洋鲑鱼三文鱼"
 
+# 按审计回执编号复核旧申报（完整性核对 → 固定原世代重放 → 申报依据裁决）
+PYTHONPATH=src python3 -m customs_hs_bulletin recheck --receipt-id AUD-XXXXXXXXXXXX
+
 # 执行作废裁定撤单并回滚至基线世代（新世代号单调递增）
 PYTHONPATH=src python3 -m customs_hs_bulletin revoke --file sample_data/ruling_revocations.json
 
@@ -40,3 +43,4 @@ PYTHONPATH=src python3 -m customs_hs_bulletin serve --host 0.0.0.0 --port 18324
 - `POST /api/v1/rulings/revoke`：执行作废裁定撤单回滚
 - `POST /api/v1/classify`：执行章目 BM25 与品名语义校准融合归类并写审计回执
 - `GET /api/v1/audit`：列出历史审计回执
+- `POST /api/v1/audit/recheck`：按回执编号复核旧申报（篡改返回 409 `RECEIPT_TAMPERED`）

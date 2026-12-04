@@ -101,6 +101,63 @@ class ShadowIndexPublisher:
         """返回真实触发索引重建的次数（用于核验缓存命中与失效行为）。"""
         return self._build_counter
 
+    def _row_to_pinned_ruling(self, row: dict[str, Any]) -> StoredTariffRuling:
+        return StoredTariffRuling(
+            ruling_id=str(row["ruling_id"]),
+            batch_id="",
+            hs_code=str(row["hs_code"]),
+            chapter=str(row["chapter"]),
+            goods_name=str(row["goods_name"]),
+            spec_notes=str(row["spec_notes"]),
+            mfn_rate=float(row["mfn_rate"]),
+            effective_from=str(row["effective_from"]),
+            effective_to=str(row["effective_to"]),
+            interval_mode=str(row["interval_mode"]),
+            priority=0,
+            status="active",
+            revision_version=int(row["revision_version"]),
+            content_sha256=str(row["content_sha256"]),
+        )
+
+    def list_pinned_rulings(self, generation_id: int) -> list[StoredTariffRuling]:
+        """读取某世代发布时固化的裁定文档快照（内容与修订版本均已绑定，不随库内改版漂移）。"""
+        rows = self.gateway.fetch_all(
+            "SELECT * FROM index_generation_rulings WHERE generation_id = ? ORDER BY ruling_id ASC",
+            (generation_id,),
+        )
+        return [self._row_to_pinned_ruling(row) for row in rows]
+
+    def _pin_generation_rows(
+        self,
+        conn: Any,
+        generation_id: int,
+        rulings: Iterable[StoredTariffRuling],
+    ) -> None:
+        for ruling in rulings:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO index_generation_rulings
+                (generation_id, ruling_id, revision_version, content_sha256, hs_code,
+                 chapter, goods_name, spec_notes, mfn_rate, effective_from, effective_to,
+                 interval_mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    generation_id,
+                    ruling.ruling_id,
+                    ruling.revision_version,
+                    ruling.content_sha256,
+                    ruling.hs_code,
+                    ruling.chapter,
+                    ruling.goods_name,
+                    ruling.spec_notes,
+                    ruling.mfn_rate,
+                    ruling.effective_from,
+                    ruling.effective_to,
+                    ruling.interval_mode,
+                ),
+            )
+
     def publish_generation(
         self,
         as_of_date: str,
@@ -110,8 +167,13 @@ class ShadowIndexPublisher:
         explicit_ruling_ids: Iterable[str] | None = None,
         revoked_ids: Iterable[str] = (),
         parent_generation: int | None = None,
+        explicit_rulings: Iterable[StoredTariffRuling] | None = None,
     ) -> ShadowIndexSnapshot:
-        """基于截止日 as_of_date 仅纳入历史已生效裁定，生成新索引世代并落库。"""
+        """基于截止日 as_of_date 仅纳入历史已生效裁定，生成新索引世代并落库。
+
+        世代发布时同时固化裁定文档快照（编号 + 修订版本 + 内容摘要），
+        使后续同号税率/品名修订或线上检索并发换版都不改变既有世代的归类依据。
+        """
         if role not in {"active", "shadow"}:
             raise ValueError(f"UNSUPPORTED_INDEX_ROLE:{role}")
 
@@ -119,7 +181,9 @@ class ShadowIndexPublisher:
         config_fp = compute_config_fingerprint(config)
         revoked_set = set(revoked_ids)
 
-        if explicit_ruling_ids is not None:
+        if explicit_rulings is not None:
+            pool = list(explicit_rulings)
+        elif explicit_ruling_ids is not None:
             pool = self.vault.list_rulings(ruling_ids=explicit_ruling_ids)
         else:
             pool = self.vault.list_rulings(status="active")
@@ -164,6 +228,7 @@ class ShadowIndexPublisher:
                 ),
             )
             gen_id = int(cur.lastrowid)
+            self._pin_generation_rows(conn, gen_id, eligible)
 
         meta = IndexGenerationMeta(
             generation_id=gen_id,
@@ -191,12 +256,14 @@ class ShadowIndexPublisher:
         shadow_meta = self.get_generation_meta(shadow_generation_id)
         if shadow_meta is None:
             raise ValueError(f"GENERATION_NOT_FOUND:{shadow_generation_id}")
+        pinned = self.list_pinned_rulings(shadow_meta.generation_id)
         return self.publish_generation(
             as_of_date=shadow_meta.as_of_date,
             config=config,
             role="active",
             note=note,
             explicit_ruling_ids=shadow_meta.ruling_ids,
+            explicit_rulings=pinned if pinned else None,
             revoked_ids=shadow_meta.revoked_ids,
             parent_generation=shadow_meta.generation_id,
         )
@@ -236,6 +303,17 @@ class ShadowIndexPublisher:
             self._cache.pop(stale, None)
 
         rulings = self.vault.list_rulings(ruling_ids=meta.ruling_ids)
+        pinned = self.list_pinned_rulings(meta.generation_id)
+        if pinned:
+            # 优先使用发布时固化的文档快照，避免库内同号修订倒灌进历史世代；
+            # 仅对旧库中未固化快照的世代号回落到库内当前版本。
+            db_by_id = {r.ruling_id: r for r in rulings}
+            pinned_by_id = {r.ruling_id: r for r in pinned}
+            rulings = [
+                pinned_by_id[rid] if rid in pinned_by_id else db_by_id[rid]
+                for rid in meta.ruling_ids
+                if rid in pinned_by_id or rid in db_by_id
+            ]
         eligible = [
             r
             for r in rulings
